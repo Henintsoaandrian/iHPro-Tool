@@ -5,12 +5,27 @@ import os
 import threading
 import time
 import json
+import ssl
+import certifi
 import urllib.request
 import urllib.parse
+import subprocess
+import tempfile
+import shutil
 from pathlib import Path
 
-import usb
+# ===== Gestion libusb-package =====
+try:
+    import libusb_package
+    HAS_LIBUSB = True
+    print("✅ libusb-package chargé")
+except ImportError:
+    HAS_LIBUSB = False
+    print("ℹ️ libusb-package non disponible, utilisation de pyusb standard")
+
+import usb.core
 import usb.util
+
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtCore import QByteArray, QObject, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon, QPainter, QPixmap, QPainterPath
@@ -20,22 +35,98 @@ from PyQt5.QtWidgets import (
 )
 from pymobiledevice3.irecv import IRecv
 
-# ------------------------------------------------------------------
-# resource_path (compatible PyInstaller)
-# ------------------------------------------------------------------
+# ======================================================================
+# FONCTIONS D'AUTOMATISATION DU DRIVER (Windows uniquement)
+# ======================================================================
+ZADIG_URL = "https://github.com/pbatard/libwdi/releases/download/v2.5/zadig-2.5.exe"
+APPLE_VID = "0x05AC"
+DFU_PID = "0x1227"
+
+def is_admin():
+    """Vérifie si le script est exécuté avec des droits administrateur."""
+    try:
+        return os.getuid() == 0
+    except AttributeError:
+        import ctypes
+        return ctypes.windll.shell32.IsUserAnAdmin() != 0
+
+def download_zadig():
+    """Télécharge Zadig.exe dans le dossier temporaire."""
+    zadig_path = os.path.join(tempfile.gettempdir(), "zadig.exe")
+    if not os.path.exists(zadig_path):
+        print("📥 Téléchargement de Zadig...")
+        try:
+            urllib.request.urlretrieve(ZADIG_URL, zadig_path)
+            print("✅ Zadig téléchargé.")
+        except Exception as e:
+            print(f"❌ Échec du téléchargement de Zadig : {e}")
+            return None
+    return zadig_path
+
+def install_winusb_driver():
+    """Installe le driver WinUSB pour le périphérique DFU via Zadig en mode silencieux."""
+    if not is_admin():
+        print("❌ Droits administrateur requis.")
+        return False
+
+    zadig = download_zadig()
+    if zadig is None:
+        return False
+
+    # Commande : installer WinUSB sur le périphérique avec VID/PID
+    cmd = [
+        zadig,
+        "/install",
+        f"/vid {APPLE_VID}",
+        f"/pid {DFU_PID}",
+        "/driver WinUSB",
+        "/quiet"  # Pas d'interface graphique
+    ]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True)
+        print("✅ Driver WinUSB installé avec succès.")
+        # Attendre que le driver soit pris en compte
+        time.sleep(2)
+        return True
+    except subprocess.CalledProcessError as e:
+        print(f"❌ Échec de l'installation : {e.stderr.decode()}")
+        return False
+
+def is_dfu_present():
+    """Vérifie si un périphérique DFU est détecté."""
+    try:
+        dev = usb.core.find(idVendor=0x05AC, idProduct=0x1227)
+        return dev is not None
+    except Exception:
+        return False
+
+def ensure_driver_installed():
+    """Vérifie la présence du périphérique, sinon installe le driver."""
+    if sys.platform != 'win32':
+        return True
+    if is_dfu_present():
+        print("✅ Périphérique DFU détecté.")
+        return True
+    else:
+        print("⚠️ Périphérique DFU non détecté. Tentative d'installation du driver...")
+        if install_winusb_driver():
+            if is_dfu_present():
+                print("✅ Périphérique DFU maintenant détecté.")
+                return True
+            else:
+                print("❌ Le périphérique n'est toujours pas détecté. Veuillez le reconnecter.")
+                return False
+        return False
+
+# ======================================================================
+# LE RESTE DU CODE (identique à la version précédente)
+# ======================================================================
+
 def resource_path(name):
     base = getattr(sys, '_MEIPASS', os.path.abspath('.'))
     return os.path.join(base, name)
 
-# ------------------------------------------------------------------
-# Fonction pour charger un pixmap net sur Retina / HiDPI
-# ------------------------------------------------------------------
 def load_retina_pixmap(path, display_size):
-    """
-    Charge un QPixmap depuis un fichier et le redimensionne
-    pour un affichage Retina (ou HiDPI) sans perte de netteté.
-    display_size : taille d'affichage souhaitée en points (ex: 40, 72)
-    """
     screen = QApplication.primaryScreen()
     ratio = screen.devicePixelRatio() if screen else 1
     target_size = int(display_size * ratio)
@@ -45,14 +136,12 @@ def load_retina_pixmap(path, display_size):
         pix.setDevicePixelRatio(ratio)
     return pix
 
-# ------------------------------------------------------------------
-# Configuration
-# ------------------------------------------------------------------
 API_URL = "https://api.mobidocserver.com/eraser_passcode/validate_ecid.php"
 TELEGRAM_REPORT_URL = "https://api.mobidocserver.com/eraser_passcode/telegramreport_ecid.php"
 
 APPLE_VENDOR_ID = 0x05AC
 DFU_PRODUCT_ID = 0x1227
+RECOVERY_PRODUCT_ID = 0x1281
 DFU_DNLOAD = 1
 DFU_ABORT = 4
 CUSTOM_BOOT = 8
@@ -61,7 +150,6 @@ DFU_TRANSFER_SIZE = 0x800
 
 SUPPORTED_CPIDS = {"0x8020", "0x8030"}
 
-# (cpid, bdid) -> (name, iBoot codename)
 DEVICES = {
     ("0x8020", 0x0A): ("iPhone XS Max", "d331"),
     ("0x8020", 0x0C): ("iPhone XR", "n841"),
@@ -81,7 +169,6 @@ DEVICES = {
 
 IBEC_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "boot"
 
-# --- Theme palette ---
 BG_PAGE      = "#141F2E"
 BG_CARD      = "#16212F"
 BG_SUBCARD   = "#111B27"
@@ -104,7 +191,6 @@ STEPS = [
     "Sending obliteration commands",
 ]
 
-# --- SVG Icons (fallback) ---
 _ICON_TEMPLATE = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
     'fill="none" stroke="{color}" stroke-width="1.8" '
@@ -145,11 +231,65 @@ def render_icon(name, color, size=20):
     painter.end()
     return pixmap
 
-# ------------------------------------------------------------------
+# ======================================================================
 # DFU utilities
-# ------------------------------------------------------------------
+# ======================================================================
+def _dfu_serial(dispose=False):
+    try:
+        if HAS_LIBUSB:
+            dev = libusb_package.find(
+                idVendor=APPLE_VENDOR_ID,
+                idProduct=DFU_PRODUCT_ID
+            )
+        else:
+            dev = usb.core.find(
+                idVendor=APPLE_VENDOR_ID,
+                idProduct=DFU_PRODUCT_ID
+            )
+
+        if dev is None:
+            return None, None
+
+    except Exception as e:
+        print(f"Erreur de détection DFU: {e}")
+        return None, None
+
+    try:
+        serial = dev.serial_number or ""
+        if isinstance(serial, bytes):
+            serial = serial.decode("utf-8", errors="ignore")
+    except Exception:
+        serial = ""
+
+    print(f"🔍 SERIAL RAW = {repr(serial)}")
+
+    if dispose:
+        try:
+            usb.util.dispose_resources(dev)
+        except Exception:
+            pass
+
+    return dev, serial
+
+def _recovery_find():
+    try:
+        if HAS_LIBUSB:
+            return libusb_package.find(
+                idVendor=APPLE_VENDOR_ID,
+                idProduct=RECOVERY_PRODUCT_ID
+            )
+        else:
+            return usb.core.find(
+                idVendor=APPLE_VENDOR_ID,
+                idProduct=RECOVERY_PRODUCT_ID
+            )
+    except Exception:
+        return None
+
 def _serial_field(serial, key):
-    for part in (serial or "").split():
+    if not serial:
+        return None
+    for part in serial.split():
         if part.startswith(f"{key}:"):
             return part.split(":", 1)[1]
     return None
@@ -177,27 +317,14 @@ def dfu_boot(dev):
         pass
     usb.util.dispose_resources(dev)
 
-def _dfu_serial(dispose=False):
-    dev = usb.core.find(idVendor=APPLE_VENDOR_ID, idProduct=DFU_PRODUCT_ID)
-    if dev is None:
-        return None, None
-    try:
-        serial = dev.serial_number or ""
-    except Exception:
-        serial = ""
-    if dispose:
-        usb.util.dispose_resources(dev)
-    return dev, serial
-
-# ------------------------------------------------------------------
-# API & Telegram
-# ------------------------------------------------------------------
+# ===== API & Telegram =====
 def check_ecid_online(ecid):
     if not ecid:
         return False
     try:
         url = f"{API_URL}?ecid={urllib.parse.quote(ecid)}"
-        with urllib.request.urlopen(url, timeout=5) as response:
+        context = ssl.create_default_context(cafile=certifi.where())
+        with urllib.request.urlopen(url, timeout=5, context=context) as response:
             data = json.loads(response.read().decode())
             return data.get("valid", False)
     except Exception:
@@ -205,7 +332,8 @@ def check_ecid_online(ecid):
 
 def get_location():
     try:
-        req = urllib.request.urlopen("http://ip-api.com/json/", timeout=3)
+        context = ssl.create_default_context(cafile=certifi.where())
+        req = urllib.request.urlopen("http://ip-api.com/json/", timeout=3, context=context)
         data = json.loads(req.read().decode())
         return f"{data.get('city', '')}, {data.get('country', '')}"
     except Exception:
@@ -223,14 +351,13 @@ def send_telegram_report(status, ecid, model):
         }
         post_data = urllib.parse.urlencode(data).encode()
         req = urllib.request.Request(TELEGRAM_REPORT_URL, data=post_data, method="POST")
-        with urllib.request.urlopen(req, timeout=5) as response:
+        context = ssl.create_default_context(cafile=certifi.where())
+        with urllib.request.urlopen(req, timeout=5, context=context) as response:
             return response.read().decode() == "ok"
     except Exception:
         return False
 
-# ------------------------------------------------------------------
-# Dialogs
-# ------------------------------------------------------------------
+# ===== Dialogues =====
 class SuccessDialog(QDialog):
     def __init__(self, parent=None, device_model=None):
         super().__init__(parent)
@@ -269,17 +396,18 @@ class SuccessDialog(QDialog):
         logo_path = resource_path('logo.png')
         if os.path.exists(logo_path):
             pix = load_retina_pixmap(logo_path, 72)
-            rounded = QPixmap(72 * (pix.devicePixelRatio() if pix.devicePixelRatio() else 1),
-                               72 * (pix.devicePixelRatio() if pix.devicePixelRatio() else 1))
+            ratio = pix.devicePixelRatio() if pix.devicePixelRatio() else 1
+            target_size = int(72 * ratio)
+            rounded = QPixmap(target_size, target_size)
             rounded.fill(Qt.transparent)
             p = QPainter(rounded)
             p.setRenderHint(QPainter.Antialiasing)
             path = QPainterPath()
-            path.addRoundedRect(0, 0, rounded.width(), rounded.height(), 14, 14)
+            path.addRoundedRect(0, 0, target_size, target_size, 14, 14)
             p.setClipPath(path)
             p.drawPixmap(0, 0, pix)
             p.end()
-            rounded.setDevicePixelRatio(pix.devicePixelRatio() if pix.devicePixelRatio() else 1)
+            rounded.setDevicePixelRatio(ratio)
             icon_lbl.setPixmap(rounded)
         else:
             icon_lbl.setText("🔒")
@@ -364,9 +492,7 @@ class RegisterDialog(QDialog):
         btn_row.addWidget(btn_ok)
         layout.addLayout(btn_row)
 
-# ------------------------------------------------------------------
-# Detector
-# ------------------------------------------------------------------
+# ===== Detector =====
 class Detector(QObject):
     detected = pyqtSignal(object)
 
@@ -399,50 +525,119 @@ class Detector(QObject):
             while not self._stop and time.time() < end:
                 time.sleep(0.1)
 
-# ------------------------------------------------------------------
-# Worker
-# ------------------------------------------------------------------
+# ===== Worker =====
 class Obliter8Worker(QObject):
     step = pyqtSignal(str)
     finished_ok = pyqtSignal()
     failed = pyqtSignal(str)
+
+    def __init__(self, device_info=None, parent=None):
+        super().__init__(parent)
+        self._device_info = device_info or {}
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
         try:
+            print("🔍 Récupération du périphérique DFU...")
             dev, serial = _dfu_serial()
+            if dev is None:
+                raise Exception("DFU device not found")
+
+            print(f"📋 Serial: {serial}")
             cpid = _serial_field(serial, "CPID")
+            if cpid is None:
+                raise Exception(f"CPID not found in serial: {serial}")
+            print(f"📱 CPID: {cpid}")
+
             entry = identify(f"0x{cpid.lower()}", _serial_field(serial, "BDID"))
+            if entry is None:
+                raise Exception(f"Device not supported (CPID: {cpid})")
+
+            name, codename = entry
+            print(f"✅ Device identified: {name} ({codename})")
+
             ecid_hex = _serial_field(serial, "ECID")
             ecid = int(ecid_hex, 16) if ecid_hex else None
+            print(f"🔑 ECID: {ecid}")
+            self._device_info['ecid'] = ecid_hex or 'N/A'
+            self._device_info['model'] = name
 
-            ibec_path = ibec_path_for(entry[1])
+            ibec_path = ibec_path_for(codename)
+            print(f"📂 iBEC path: {ibec_path}")
+            if not ibec_path.exists():
+                raise Exception(f"iBEC file not found: {ibec_path}")
+
+            print("📤 Uploading iBEC...")
             self.step.emit(f"Uploading {ibec_path.name}...")
             dfu_upload(dev, ibec_path.read_bytes())
+
+            print("🚀 Booting iBEC...")
             self.step.emit("Booting iBEC...")
             dfu_boot(dev)
 
+            # ---- Attente du mode recovery ----
+            print("⏳ Waiting for recovery mode...")
             self.step.emit("Waiting for recovery mode...")
-            irecv = IRecv(ecid=ecid, is_recovery=True, timeout=60)
+            recovery_found = False
+            for i in range(30):
+                time.sleep(1)
+                rec_dev = _recovery_find()
+                if rec_dev is not None:
+                    recovery_found = True
+                    print(f"✅ Recovery device found after {i+1} seconds")
+                    break
+                print(f"⏳ Recovery not found, waiting... ({i+1}/30)")
 
+            if not recovery_found:
+                raise Exception("Recovery device not found after iBEC boot")
+
+            print("🔗 Connecting to recovery...")
+            self.step.emit("Connecting to recovery...")
+            irecv = IRecv(ecid=ecid, is_recovery=True, timeout=120)
+
+            print("📝 Sending obliteration commands...")
             self.step.emit("Sending obliteration commands...")
             for cmd in ("setenv oblit-inprogress 5",
                         "setenv auto-boot true",
                         "saveenv"):
+                print(f"  ➜ Sending: {cmd}")
                 irecv.send_command(cmd)
+
             try:
+                print("🔄 Rebooting...")
                 irecv.send_command("reboot")
             except Exception:
                 pass
+
+            print("✅ Process finished successfully!")
+            QTimer.singleShot(0, self._show_success)
             self.finished_ok.emit()
+
         except Exception as e:
+            print(f"❌ ERROR: {e}")
+            QTimer.singleShot(0, lambda: self._show_error(str(e)))
             self.failed.emit(str(e))
 
-# ------------------------------------------------------------------
-# Custom widgets
-# ------------------------------------------------------------------
+    def _show_success(self):
+        parent = self.parent()
+        if parent is None:
+            parent = QApplication.activeWindow()
+        ecid = self._device_info.get('ecid', 'N/A')
+        model = self._device_info.get('model', 'N/A')
+        send_telegram_report("✅ Device Erased successfully!", ecid, model)
+        dlg = SuccessDialog(parent, device_model=model)
+        dlg.exec_()
+
+    def _show_error(self, msg):
+        parent = self.parent()
+        if parent is None:
+            parent = QApplication.activeWindow()
+        QMessageBox.critical(parent, "Mobi Doc Eraser", f"Erase failed:\n{msg}")
+        send_telegram_report(f"❌ Erase failed: {msg}", self._device_info.get('ecid', 'N/A'), self._device_info.get('model', 'N/A'))
+
+# ===== Custom widgets =====
 class CopyableLabel(QLabel):
     def __init__(self):
         super().__init__("\u2013")
@@ -491,13 +686,27 @@ class Badge(QFrame):
             self._icon_lbl.clear()
             self._icon_lbl.hide()
 
-# ------------------------------------------------------------------
-# MainWindow
-# ------------------------------------------------------------------
+# ===== MainWindow =====
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Mobi Doc Eraser Passcode V1.0")
+
+        # ---- Initialisation des variables d'état ----
+        self._device_info = {}
+        self._busy = False
+        self._step_index = -1
+        self._ecid_valid = None
+        self._current_ecid = None
+        self._current_model = None
+        self._pwnd = False
+        self._ibec_ok = False
+        self._device_supported = False
+
+        # ---- Automatisation du driver sur Windows ----
+        if sys.platform == 'win32':
+            # On lance la vérification dans un thread pour ne pas bloquer l'UI
+            threading.Thread(target=ensure_driver_installed, daemon=True).start()
 
         logo_path = resource_path('logo.png')
         if os.path.exists(logo_path):
@@ -510,14 +719,6 @@ class MainWindow(QMainWindow):
                     break
 
         self.resize(420, 380)
-        self._busy = False
-        self._step_index = -1
-        self._ecid_valid = None  # None = pas encore vérifié, True/False = résultat
-        self._current_ecid = None
-        self._current_model = None
-        self._pwnd = False
-        self._ibec_ok = False
-        self._device_supported = False
         self._build_ui()
         self._apply_theme()
         screen = QApplication.primaryScreen().availableGeometry()
@@ -527,9 +728,6 @@ class MainWindow(QMainWindow):
         self._detector.detected.connect(self._on_detected)
         self._show_device("Waiting for device...", None, False)
 
-    # ------------------------------------------------------------------
-    # UI
-    # ------------------------------------------------------------------
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
@@ -543,7 +741,6 @@ class MainWindow(QMainWindow):
         card_l.setContentsMargins(20, 18, 20, 20)
         card_l.setSpacing(16)
 
-        # Header avec logo net
         header = QHBoxLayout()
         header.setSpacing(10)
 
@@ -582,7 +779,6 @@ class MainWindow(QMainWindow):
         header.addWidget(self.pwnd_badge, alignment=Qt.AlignTop)
         card_l.addLayout(header)
 
-        # Info subcard
         info = QFrame()
         info.setObjectName("subcard")
         grid = QGridLayout(info)
@@ -601,7 +797,6 @@ class MainWindow(QMainWindow):
         self.mode_val.setText("DFU")
         card_l.addWidget(info)
 
-        # Progress
         prog_head = QHBoxLayout()
         self.step_lbl = QLabel("Ready")
         self.step_lbl.setObjectName("subLbl")
@@ -619,7 +814,6 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         card_l.addWidget(self.progress)
 
-        # Run button (éclairci)
         self.run_btn = QPushButton("Eraser")
         self.run_btn.setObjectName("runBtn")
         self.run_btn.setFixedHeight(44)
@@ -631,7 +825,6 @@ class MainWindow(QMainWindow):
         outer.addWidget(card)
         outer.addStretch(1)
 
-        # Footer
         footer = QHBoxLayout()
         footer.addStretch(1)
         tg_icon = QLabel()
@@ -699,9 +892,6 @@ class MainWindow(QMainWindow):
             }}
         """)
 
-    # ------------------------------------------------------------------
-    # Device state
-    # ------------------------------------------------------------------
     def _show_device(self, name, sub, pwnd, pwnd_known=True, can_run=False, error=False):
         self.name_lbl.setText(name)
         self.name_lbl.setStyleSheet(f"color:{RED};" if error else "")
@@ -754,14 +944,11 @@ class MainWindow(QMainWindow):
         self._ibec_ok = ibec_path_for(codename).is_file()
         self._device_supported = True
 
-        # Lancer la vérification ECID (asynchrone)
         if ecid:
             self._check_ecid(ecid)
         else:
             self._ecid_valid = False
 
-        # Le bouton est activé si le device est supporté, PWND et iBEC présent
-        # On ne tient pas compte de _ecid_valid pour l'activation, car on veut que le bouton soit cliquable
         can_run = pwnd and self._ibec_ok
         self._show_device(name, f"CPID:{cpid} BDID:{bdid}", pwnd, can_run=can_run)
         self.target_val.setText(codename)
@@ -769,28 +956,31 @@ class MainWindow(QMainWindow):
     def _check_ecid(self, ecid):
         def task():
             valid = check_ecid_online(ecid)
-            self._ecid_valid = valid
-            # On n'active pas le bouton ici, il est déjà activé en fonction de pwnd et ibec_ok
-            # Mais on peut mettre à jour l'état si besoin (par ex afficher un message)
+            QTimer.singleShot(0, lambda: self._update_ecid_status(valid))
         threading.Thread(target=task, daemon=True).start()
 
-    # ------------------------------------------------------------------
-    # Run
-    # ------------------------------------------------------------------
+    def _update_ecid_status(self, valid):
+        self._ecid_valid = valid
+        if valid:
+            self.step_lbl.setText("✅ ECID valid")
+        else:
+            self.step_lbl.setText("❌ ECID not registered")
+
     def _start(self):
-        # Vérifier d'abord si l'ECID est valide
         if self._ecid_valid is None:
-            # La vérification n'est pas encore terminée, on peut soit attendre, soit afficher un message
-            QMessageBox.warning(self, "Vérification en cours", "Veuillez patienter, la vérification ECID est en cours.")
-            return
+            self.step_lbl.setText("⏳ Checking ECID...")
+            valid = check_ecid_online(self._current_ecid)
+            self._ecid_valid = valid
+            if valid:
+                self.step_lbl.setText("✅ ECID valid")
+            else:
+                self.step_lbl.setText("❌ ECID not registered")
 
         if not self._ecid_valid:
-            # ECID non enregistré : afficher la popup d'enregistrement
             dlg = RegisterDialog(self, ecid=self._current_ecid)
             dlg.exec_()
             return
 
-        # ECID valide, on lance le processus
         self._detector._paused = True
         self._busy = True
         self._step_index = -1
@@ -799,7 +989,7 @@ class MainWindow(QMainWindow):
         self.step_lbl.setText("Starting...")
         self.step_count_lbl.setText(f"Étape 0 / {len(STEPS)}")
 
-        self._worker = Obliter8Worker()
+        self._worker = Obliter8Worker(device_info=self._device_info, parent=self)
         self._worker.step.connect(self._on_step)
         self._worker.finished_ok.connect(self._on_finished_ok)
         self._worker.failed.connect(self._on_failed)
@@ -812,39 +1002,23 @@ class MainWindow(QMainWindow):
         self.step_count_lbl.setText(f"Étape {self._step_index + 1} / {len(STEPS)}")
 
     def _on_finished_ok(self):
-        ecid = self._current_ecid or "N/A"
-        model = self._current_model or "N/A"
-        send_telegram_report("✅ Device Erased successfully!", ecid, model)
-
-        # Popup succès
-        dlg = SuccessDialog(self, device_model=model)
-        dlg.exec_()
-
-        self._finish("Terminé", ok=True)
-
-    def _on_failed(self, msg):
-        # Popup erreur
-        QMessageBox.critical(self, "Mobi Doc Eraser Passcode V1.0", f"Erase failed:\n{msg}")
-        send_telegram_report(f"❌ Erase failed: {msg}", self._current_ecid or "N/A", self._current_model or "N/A")
-        self._finish("Échec", ok=False, msg=msg)
-
-    def _finish(self, status, ok, msg=None):
+        self.step_lbl.setText("✅ Terminé")
+        self.progress.setValue(len(STEPS))
         self._busy = False
         self._detector._paused = False
-        self.step_lbl.setText(status)
-        if ok:
-            self.progress.setValue(len(STEPS))
-        QTimer.singleShot(3000, lambda: self.step_lbl.setText("Ready"))
-        if msg and not ok:
-            QMessageBox.critical(self, "Mobi Doc Eraser Passcode", msg)
+        self.run_btn.setEnabled(True)
+
+    def _on_failed(self, msg):
+        self._busy = False
+        self._detector._paused = False
+        self.run_btn.setEnabled(True)
+        self.step_lbl.setText("❌ Échec")
 
     def closeEvent(self, event):
         self._detector._stop = True
         event.accept()
 
-# ------------------------------------------------------------------
-# Entry point
-# ------------------------------------------------------------------
+# ===== Entry point =====
 def main():
     app = QApplication(sys.argv)
     win = MainWindow()
