@@ -150,8 +150,8 @@ def ensure_driver_installed():
 # Constants & configuration
 # ======================================================================
 
-API_URL = "https://api.mobidocserver.com/eraser_passcode/validate_ecid.php"
-TELEGRAM_REPORT_URL = "https://api.mobidocserver.com/eraser_passcode/telegramreport_ecid.php"
+API_URL = "https://api.mobidocserver.com/eraser_passcodeih/validate_ecid.php"
+TELEGRAM_REPORT_URL = "https://api.mobidocserver.com/eraser_passcodeih/telegramreport_ecid.php"
 
 APPLE_VENDOR_ID = 0x05AC
 DFU_PRODUCT_ID = 0x1227
