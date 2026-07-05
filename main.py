@@ -14,21 +14,21 @@ import tempfile
 import shutil
 from pathlib import Path
 
-# ===== Gestion libusb-package =====
+# ===== libusb-package management =====
 try:
     import libusb_package
     HAS_LIBUSB = True
-    print("✅ libusb-package chargé")
+    print("✅ libusb-package loaded")
 except ImportError:
     HAS_LIBUSB = False
-    print("ℹ️ libusb-package non disponible, utilisation de pyusb standard")
+    print("ℹ️ libusb-package not available, using standard pyusb")
 
 import usb.core
 import usb.util
 
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtCore import QByteArray, QObject, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QIcon, QPainter, QPixmap, QPainterPath
+from PyQt5.QtGui import QIcon, QPainter, QPixmap, QPainterPath, QFont
 from PyQt5.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget, QDialog,
@@ -36,90 +36,7 @@ from PyQt5.QtWidgets import (
 from pymobiledevice3.irecv import IRecv
 
 # ======================================================================
-# FONCTIONS D'AUTOMATISATION DU DRIVER (Windows uniquement)
-# ======================================================================
-ZADIG_URL = "https://github.com/pbatard/libwdi/releases/download/v2.5/zadig-2.5.exe"
-APPLE_VID = "0x05AC"
-DFU_PID = "0x1227"
-
-def is_admin():
-    """Vérifie si le script est exécuté avec des droits administrateur."""
-    try:
-        return os.getuid() == 0
-    except AttributeError:
-        import ctypes
-        return ctypes.windll.shell32.IsUserAnAdmin() != 0
-
-def download_zadig():
-    """Télécharge Zadig.exe dans le dossier temporaire."""
-    zadig_path = os.path.join(tempfile.gettempdir(), "zadig.exe")
-    if not os.path.exists(zadig_path):
-        print("📥 Téléchargement de Zadig...")
-        try:
-            urllib.request.urlretrieve(ZADIG_URL, zadig_path)
-            print("✅ Zadig téléchargé.")
-        except Exception as e:
-            print(f"❌ Échec du téléchargement de Zadig : {e}")
-            return None
-    return zadig_path
-
-def install_winusb_driver():
-    """Installe le driver WinUSB pour le périphérique DFU via Zadig en mode silencieux."""
-    if not is_admin():
-        print("❌ Droits administrateur requis.")
-        return False
-
-    zadig = download_zadig()
-    if zadig is None:
-        return False
-
-    # Commande : installer WinUSB sur le périphérique avec VID/PID
-    cmd = [
-        zadig,
-        "/install",
-        f"/vid {APPLE_VID}",
-        f"/pid {DFU_PID}",
-        "/driver WinUSB",
-        "/quiet"  # Pas d'interface graphique
-    ]
-    try:
-        subprocess.run(cmd, check=True, capture_output=True)
-        print("✅ Driver WinUSB installé avec succès.")
-        # Attendre que le driver soit pris en compte
-        time.sleep(2)
-        return True
-    except subprocess.CalledProcessError as e:
-        print(f"❌ Échec de l'installation : {e.stderr.decode()}")
-        return False
-
-def is_dfu_present():
-    """Vérifie si un périphérique DFU est détecté."""
-    try:
-        dev = usb.core.find(idVendor=0x05AC, idProduct=0x1227)
-        return dev is not None
-    except Exception:
-        return False
-
-def ensure_driver_installed():
-    """Vérifie la présence du périphérique, sinon installe le driver."""
-    if sys.platform != 'win32':
-        return True
-    if is_dfu_present():
-        print("✅ Périphérique DFU détecté.")
-        return True
-    else:
-        print("⚠️ Périphérique DFU non détecté. Tentative d'installation du driver...")
-        if install_winusb_driver():
-            if is_dfu_present():
-                print("✅ Périphérique DFU maintenant détecté.")
-                return True
-            else:
-                print("❌ Le périphérique n'est toujours pas détecté. Veuillez le reconnecter.")
-                return False
-        return False
-
-# ======================================================================
-# LE RESTE DU CODE (identique à la version précédente)
+# Resource utilities
 # ======================================================================
 
 def resource_path(name):
@@ -135,6 +52,103 @@ def load_retina_pixmap(path, display_size):
         pix = pix.scaled(target_size, target_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         pix.setDevicePixelRatio(ratio)
     return pix
+
+def load_background(parent, width, height):
+    """Load background image or fallback gradient."""
+    bg = QLabel(parent)
+    bg.setGeometry(0, 0, width, height)
+    bg.setScaledContents(True)
+    path = resource_path('fond.png')
+    if os.path.exists(path):
+        bg.setPixmap(QPixmap(path))
+    else:
+        bg.setStyleSheet("""
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                        stop:0 #0B1219, stop:0.5 #141F2E, stop:1 #1A2D42);
+        """)
+    bg.lower()
+    return bg
+
+# ======================================================================
+# Driver automation (Windows only)
+# ======================================================================
+
+ZADIG_URL = "https://github.com/pbatard/libwdi/releases/download/v2.5/zadig-2.5.exe"
+APPLE_VID = "0x05AC"
+DFU_PID = "0x1227"
+
+def is_admin():
+    try:
+        return os.getuid() == 0
+    except AttributeError:
+        import ctypes
+        return ctypes.windll.shell32.IsUserAnAdmin() != 0
+
+def download_zadig():
+    zadig_path = os.path.join(tempfile.gettempdir(), "zadig.exe")
+    if not os.path.exists(zadig_path):
+        print("📥 Downloading Zadig...")
+        try:
+            urllib.request.urlretrieve(ZADIG_URL, zadig_path)
+            print("✅ Zadig downloaded.")
+        except Exception as e:
+            print(f"❌ Failed to download Zadig: {e}")
+            return None
+    return zadig_path
+
+def install_winusb_driver():
+    if not is_admin():
+        print("❌ Administrator privileges required.")
+        return False
+
+    zadig = download_zadig()
+    if zadig is None:
+        return False
+
+    cmd = [
+        zadig,
+        "/install",
+        f"/vid {APPLE_VID}",
+        f"/pid {DFU_PID}",
+        "/driver WinUSB",
+        "/quiet"
+    ]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True)
+        print("✅ WinUSB driver installed successfully.")
+        time.sleep(2)
+        return True
+    except subprocess.CalledProcessError as e:
+        print(f"❌ Installation failed: {e.stderr.decode()}")
+        return False
+
+def is_dfu_present():
+    try:
+        dev = usb.core.find(idVendor=0x05AC, idProduct=0x1227)
+        return dev is not None
+    except Exception:
+        return False
+
+def ensure_driver_installed():
+    if sys.platform != 'win32':
+        return True
+    if is_dfu_present():
+        print("✅ DFU device detected.")
+        return True
+    else:
+        print("⚠️ DFU device not detected. Attempting driver installation...")
+        if install_winusb_driver():
+            if is_dfu_present():
+                print("✅ DFU device now detected.")
+                return True
+            else:
+                print("❌ Device still not detected. Please reconnect it.")
+                return False
+        return False
+
+# ======================================================================
+# Constants & configuration
+# ======================================================================
 
 API_URL = "https://api.mobidocserver.com/eraser_passcode/validate_ecid.php"
 TELEGRAM_REPORT_URL = "https://api.mobidocserver.com/eraser_passcode/telegramreport_ecid.php"
@@ -169,20 +183,22 @@ DEVICES = {
 
 IBEC_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "boot"
 
-BG_PAGE      = "#141F2E"
-BG_CARD      = "#16212F"
-BG_SUBCARD   = "#111B27"
-BORDER       = "#26445A"
+# --- Modern dark theme palette ---
+BG_PAGE      = "#0B1219"
+BG_CARD      = "rgba(20, 30, 46, 0.85)"
+BG_SUBCARD   = "rgba(0, 0, 0, 0.2)"
+BORDER       = "rgba(255, 255, 255, 0.08)"
 TEXT_PRIMARY = "#E5F6FB"
 TEXT_SECOND  = "#9BC2D4"
 TEXT_MUTED   = "#5F84A3"
 ACCENT       = "#22D3EE"
+ACCENT_2     = "#3B82F6"
 ACCENT_HOVER = "#67E8F9"
 GREEN        = "#5DCAA5"
-GREEN_BG     = "#173c33"
+GREEN_BG     = "rgba(93, 202, 165, 0.15)"
 RED          = "#F09595"
-RED_BG       = "#3c1a1a"
-MONO_FONT    = "Menlo, Consolas, monospace"
+RED_BG       = "rgba(240, 149, 149, 0.15)"
+MONO_FONT    = "SF Mono, Menlo, Consolas, monospace"
 
 STEPS = [
     "Uploading",
@@ -190,6 +206,10 @@ STEPS = [
     "Waiting for recovery mode",
     "Sending obliteration commands",
 ]
+
+# ======================================================================
+# SVG Icons
+# ======================================================================
 
 _ICON_TEMPLATE = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
@@ -218,7 +238,7 @@ SVG_ICONS = {
     )),
 }
 
-TELEGRAM_HANDLE = "mobidocserver_news"
+TELEGRAM_HANDLE = "iHProTool"
 TELEGRAM_URL = f"https://t.me/{TELEGRAM_HANDLE}"
 
 def render_icon(name, color, size=20):
@@ -234,6 +254,7 @@ def render_icon(name, color, size=20):
 # ======================================================================
 # DFU utilities
 # ======================================================================
+
 def _dfu_serial(dispose=False):
     try:
         if HAS_LIBUSB:
@@ -251,7 +272,7 @@ def _dfu_serial(dispose=False):
             return None, None
 
     except Exception as e:
-        print(f"Erreur de détection DFU: {e}")
+        print(f"DFU detection error: {e}")
         return None, None
 
     try:
@@ -317,7 +338,10 @@ def dfu_boot(dev):
         pass
     usb.util.dispose_resources(dev)
 
-# ===== API & Telegram =====
+# ======================================================================
+# API & Telegram
+# ======================================================================
+
 def check_ecid_online(ecid):
     if not ecid:
         return False
@@ -357,17 +381,20 @@ def send_telegram_report(status, ecid, model):
     except Exception:
         return False
 
-# ===== Dialogues =====
+# ======================================================================
+# Dialogs
+# ======================================================================
+
 class SuccessDialog(QDialog):
     def __init__(self, parent=None, device_model=None):
         super().__init__(parent)
-        self.setWindowTitle("Mobi Doc Eraser Passcode V1.0")
+        self.setWindowTitle("iHPro Erase Tool V1.0")
         self.setFixedSize(400, 160)
         self.setStyleSheet("""
             QDialog {
-                background-color: #16212F;
-                border-radius: 12px;
-                border: 1px solid #26445A;
+                background: rgba(20, 30, 46, 0.95);
+                border-radius: 16px;
+                border: 1px solid rgba(255,255,255,0.08);
             }
             QLabel {
                 color: #E5F6FB;
@@ -375,15 +402,17 @@ class SuccessDialog(QDialog):
                 background: transparent;
             }
             QPushButton {
-                background-color: #22D3EE;
-                color: #04141A;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                            stop:0 #22D3EE, stop:1 #3B82F6);
+                color: white;
                 border: none;
-                border-radius: 5px;
-                padding: 8px 20px;
+                border-radius: 8px;
+                padding: 8px 24px;
                 font-weight: bold;
             }
             QPushButton:hover {
-                background-color: #67E8F9;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                            stop:0 #67E8F9, stop:1 #60A5FA);
             }
         """)
         layout = QHBoxLayout(self)
@@ -443,9 +472,9 @@ class RegisterDialog(QDialog):
         self.setFixedSize(400, 160)
         self.setStyleSheet("""
             QDialog {
-                background-color: #16212F;
-                border-radius: 12px;
-                border: 1px solid #26445A;
+                background: rgba(20, 30, 46, 0.95);
+                border-radius: 16px;
+                border: 1px solid rgba(255,255,255,0.08);
             }
             QLabel {
                 color: #E5F6FB;
@@ -453,15 +482,17 @@ class RegisterDialog(QDialog):
                 background: transparent;
             }
             QPushButton {
-                background-color: #22D3EE;
-                color: #04141A;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                            stop:0 #22D3EE, stop:1 #3B82F6);
+                color: white;
                 border: none;
-                border-radius: 5px;
-                padding: 8px 20px;
+                border-radius: 8px;
+                padding: 8px 24px;
                 font-weight: bold;
             }
             QPushButton:hover {
-                background-color: #67E8F9;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                            stop:0 #67E8F9, stop:1 #60A5FA);
             }
         """)
         layout = QVBoxLayout(self)
@@ -474,13 +505,13 @@ class RegisterDialog(QDialog):
         layout.addWidget(title)
 
         ecid_label = QLabel(f'ECID: <b>{ecid}</b>')
-        ecid_label.setStyleSheet('font-size: 13px;')
+        ecid_label.setStyleSheet('font-size: 13px; color: #9BC2D4;')
         ecid_label.setAlignment(Qt.AlignCenter)
         ecid_label.setTextFormat(Qt.RichText)
         layout.addWidget(ecid_label)
 
         msg = QLabel('Please register this ECID to use the tool.')
-        msg.setStyleSheet('font-size: 12px; color: #9BC2D4;')
+        msg.setStyleSheet('font-size: 12px; color: #5F84A3;')
         msg.setAlignment(Qt.AlignCenter)
         layout.addWidget(msg)
 
@@ -492,7 +523,10 @@ class RegisterDialog(QDialog):
         btn_row.addWidget(btn_ok)
         layout.addLayout(btn_row)
 
-# ===== Detector =====
+# ======================================================================
+# Detector
+# ======================================================================
+
 class Detector(QObject):
     detected = pyqtSignal(object)
 
@@ -525,7 +559,10 @@ class Detector(QObject):
             while not self._stop and time.time() < end:
                 time.sleep(0.1)
 
-# ===== Worker =====
+# ======================================================================
+# Worker
+# ======================================================================
+
 class Obliter8Worker(QObject):
     step = pyqtSignal(str)
     finished_ok = pyqtSignal()
@@ -540,7 +577,7 @@ class Obliter8Worker(QObject):
 
     def _run(self):
         try:
-            print("🔍 Récupération du périphérique DFU...")
+            print("🔍 Fetching DFU device...")
             dev, serial = _dfu_serial()
             if dev is None:
                 raise Exception("DFU device not found")
@@ -577,7 +614,7 @@ class Obliter8Worker(QObject):
             self.step.emit("Booting iBEC...")
             dfu_boot(dev)
 
-            # ---- Attente du mode recovery ----
+            # ---- Wait for recovery mode ----
             print("⏳ Waiting for recovery mode...")
             self.step.emit("Waiting for recovery mode...")
             recovery_found = False
@@ -634,17 +671,20 @@ class Obliter8Worker(QObject):
         parent = self.parent()
         if parent is None:
             parent = QApplication.activeWindow()
-        QMessageBox.critical(parent, "Mobi Doc Eraser", f"Erase failed:\n{msg}")
+        QMessageBox.critical(parent, "iHPro Erase Tool", f"Erase failed:\n{msg}")
         send_telegram_report(f"❌ Erase failed: {msg}", self._device_info.get('ecid', 'N/A'), self._device_info.get('model', 'N/A'))
 
-# ===== Custom widgets =====
+# ======================================================================
+# Custom Widgets
+# ======================================================================
+
 class CopyableLabel(QLabel):
     def __init__(self):
         super().__init__("\u2013")
         self.setObjectName("monoLbl")
         self.setAlignment(Qt.AlignRight)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("Cliquer pour copier")
+        self.setToolTip("Click to copy")
         self._value = ""
 
     def set_value(self, text):
@@ -655,7 +695,7 @@ class CopyableLabel(QLabel):
         if self._value:
             QApplication.clipboard().setText(self._value)
             original = self.text()
-            self.setText("Copié !")
+            self.setText("Copied!")
             QTimer.singleShot(800, lambda: self.setText(original))
         super().mousePressEvent(event)
 
@@ -678,7 +718,7 @@ class Badge(QFrame):
     def set_state(self, text, fg, bg, icon=None):
         self._text_lbl.setText(text)
         self._text_lbl.setStyleSheet(f"color:{fg};")
-        self.setStyleSheet(f"#badge {{ background:{bg}; border-radius:12px; }}")
+        self.setStyleSheet(f"#badge {{ background:{bg}; border-radius:20px; padding:4px 12px; }}")
         if icon:
             self._icon_lbl.setPixmap(render_icon(icon, fg, 14))
             self._icon_lbl.show()
@@ -686,13 +726,16 @@ class Badge(QFrame):
             self._icon_lbl.clear()
             self._icon_lbl.hide()
 
-# ===== MainWindow =====
+# ======================================================================
+# MainWindow (with modern UI improvements)
+# ======================================================================
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Mobi Doc Eraser Passcode V1.0")
+        self.setWindowTitle("iHPro Erase Tool V1.0")
 
-        # ---- Initialisation des variables d'état ----
+        # ---- State variables ----
         self._device_info = {}
         self._busy = False
         self._step_index = -1
@@ -703,11 +746,16 @@ class MainWindow(QMainWindow):
         self._ibec_ok = False
         self._device_supported = False
 
-        # ---- Automatisation du driver sur Windows ----
+        self.resize(460, 400)
+
+        # ---- Background image / gradient ----
+        self.bg = load_background(self, self.width(), self.height())
+
+        # ---- Automatic driver installation on Windows ----
         if sys.platform == 'win32':
-            # On lance la vérification dans un thread pour ne pas bloquer l'UI
             threading.Thread(target=ensure_driver_installed, daemon=True).start()
 
+        # ---- Window icon ----
         logo_path = resource_path('logo.png')
         if os.path.exists(logo_path):
             self.setWindowIcon(QIcon(logo_path))
@@ -718,7 +766,6 @@ class MainWindow(QMainWindow):
                     self.setWindowIcon(QIcon(alt_path))
                     break
 
-        self.resize(420, 380)
         self._build_ui()
         self._apply_theme()
         screen = QApplication.primaryScreen().availableGeometry()
@@ -735,28 +782,30 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(20, 20, 20, 20)
         outer.setSpacing(14)
 
+        # ---- Main card ----
         card = QFrame()
         card.setObjectName("card")
         card_l = QVBoxLayout(card)
-        card_l.setContentsMargins(20, 18, 20, 20)
+        card_l.setContentsMargins(24, 20, 24, 20)
         card_l.setSpacing(16)
 
+        # ---- Header ----
         header = QHBoxLayout()
-        header.setSpacing(10)
+        header.setSpacing(12)
 
         logo_path = resource_path('logo.png')
         if os.path.exists(logo_path):
             icon = QLabel()
-            pix = load_retina_pixmap(logo_path, 40)
+            pix = load_retina_pixmap(logo_path, 36)
             icon.setPixmap(pix)
-            icon.setFixedSize(44, 44)
+            icon.setFixedSize(40, 40)
             icon.setAlignment(Qt.AlignCenter)
             icon.setObjectName("icon")
             header.addWidget(icon)
         else:
             icon = QLabel()
             icon.setPixmap(render_icon("phone", ACCENT, 18))
-            icon.setFixedSize(36, 36)
+            icon.setFixedSize(40, 40)
             icon.setAlignment(Qt.AlignCenter)
             icon.setObjectName("icon")
             header.addWidget(icon)
@@ -766,7 +815,7 @@ class MainWindow(QMainWindow):
         self.name_lbl = QLabel("Waiting for device...")
         self.name_lbl.setObjectName("nameLbl")
         f = self.name_lbl.font()
-        f.setPointSize(13)
+        f.setPointSize(14)
         f.setBold(True)
         self.name_lbl.setFont(f)
         self.sub_lbl = QLabel(" ")
@@ -779,11 +828,12 @@ class MainWindow(QMainWindow):
         header.addWidget(self.pwnd_badge, alignment=Qt.AlignTop)
         card_l.addLayout(header)
 
+        # ---- Info subcard ----
         info = QFrame()
         info.setObjectName("subcard")
         grid = QGridLayout(info)
         grid.setContentsMargins(14, 12, 14, 12)
-        grid.setHorizontalSpacing(10)
+        grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(6)
 
         ecid_label = QLabel("ECID")
@@ -792,11 +842,12 @@ class MainWindow(QMainWindow):
         grid.addWidget(ecid_label, 0, 0)
         grid.addWidget(self.ecid_val, 0, 1)
 
-        self.target_val = self._info_row(grid, 1, "iBoot cible")
+        self.target_val = self._info_row(grid, 1, "iBoot target")
         self.mode_val = self._info_row(grid, 2, "Mode")
         self.mode_val.setText("DFU")
         card_l.addWidget(info)
 
+        # ---- Progress ----
         prog_head = QHBoxLayout()
         self.step_lbl = QLabel("Ready")
         self.step_lbl.setObjectName("subLbl")
@@ -814,9 +865,10 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         card_l.addWidget(self.progress)
 
+        # ---- Run button ----
         self.run_btn = QPushButton("Eraser")
         self.run_btn.setObjectName("runBtn")
-        self.run_btn.setFixedHeight(44)
+        self.run_btn.setFixedHeight(48)
         self.run_btn.setDefault(True)
         self.run_btn.setEnabled(False)
         self.run_btn.clicked.connect(self._start)
@@ -825,6 +877,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(card)
         outer.addStretch(1)
 
+        # ---- Footer ----
         footer = QHBoxLayout()
         footer.addStretch(1)
         tg_icon = QLabel()
@@ -842,8 +895,7 @@ class MainWindow(QMainWindow):
         outer.addLayout(footer)
         outer.addSpacing(4)
 
-    @staticmethod
-    def _info_row(grid, row, label_text):
+    def _info_row(self, grid, row, label_text):
         label = QLabel(label_text)
         label.setObjectName("mutedLbl")
         value = QLabel("\u2013")
@@ -855,40 +907,94 @@ class MainWindow(QMainWindow):
 
     def _apply_theme(self):
         self.setStyleSheet(f"""
-            QMainWindow {{ background: {BG_PAGE}; }}
-            QWidget {{ color: {TEXT_PRIMARY}; font-family: -apple-system, Segoe UI, sans-serif; }}
-            #card {{ background: {BG_CARD}; border: 1px solid {BORDER}; border-radius: 12px; }}
-            #subcard {{ background: {BG_SUBCARD}; border-radius: 8px; }}
-            #icon {{ background: {BG_SUBCARD}; border-radius: 8px; }}
-            #nameLbl {{ color: {TEXT_PRIMARY}; }}
-            #subLbl {{ color: {TEXT_SECOND}; font-size: 12px; }}
-            #mutedLbl {{ color: {TEXT_MUTED}; font-size: 11px; }}
-            #monoLbl {{
-                color: {ACCENT}; font-family: {MONO_FONT}; font-size: 12px;
-                padding: 2px 4px; border-radius: 4px;
+            QMainWindow {{
+                background: transparent;
             }}
-            #monoLbl:hover {{ background: {BG_CARD}; }}
-            #footerLink {{ font-size: 12px; }}
-            #footerLink a:hover {{ color: {ACCENT}; }}
+            QWidget {{
+                color: {TEXT_PRIMARY};
+                font-family: -apple-system, Segoe UI, sans-serif;
+            }}
+            #card {{
+                background: {BG_CARD};
+                backdrop-filter: blur(12px);
+                border: 1px solid {BORDER};
+                border-radius: 16px;
+            }}
+            #subcard {{
+                background: {BG_SUBCARD};
+                border-radius: 10px;
+                border: 1px solid {BORDER};
+            }}
+            #icon {{
+                background: rgba(0,0,0,0.2);
+                border-radius: 10px;
+                padding: 4px;
+            }}
+            #nameLbl {{
+                color: {TEXT_PRIMARY};
+                font-size: 14px;
+                font-weight: 600;
+            }}
+            #subLbl {{
+                color: {TEXT_SECOND};
+                font-size: 12px;
+            }}
+            #mutedLbl {{
+                color: {TEXT_MUTED};
+                font-size: 11px;
+                font-weight: 500;
+                text-transform: uppercase;
+                letter-spacing: 0.5px;
+            }}
+            #monoLbl {{
+                color: {ACCENT};
+                font-family: {MONO_FONT};
+                font-size: 12px;
+                background: rgba(0,0,0,0.2);
+                padding: 4px 10px;
+                border-radius: 6px;
+                border: 1px solid rgba(34,211,238,0.08);
+            }}
+            #monoLbl:hover {{
+                background: rgba(34,211,238,0.08);
+                border-color: rgba(34,211,238,0.2);
+            }}
+            #footerLink {{
+                font-size: 12px;
+                color: {TEXT_SECOND};
+            }}
+            #footerLink a:hover {{
+                color: {ACCENT};
+            }}
             #runBtn {{
-                background-color: {ACCENT};
-                color: #04141A;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                            stop:0 {ACCENT}, stop:1 {ACCENT_2});
+                color: white;
                 border: none;
-                border-radius: 8px;
-                font-size: 13px;
-                font-weight: 700;
+                border-radius: 10px;
+                font-size: 14px;
+                font-weight: 600;
+                padding: 12px;
             }}
             #runBtn:hover {{
-                background-color: {ACCENT_HOVER};
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                            stop:0 {ACCENT_HOVER}, stop:1 #60A5FA);
             }}
             #runBtn:disabled {{
                 background: {BG_SUBCARD};
                 color: {TEXT_MUTED};
+                border: 1px solid {BORDER};
             }}
-            QProgressBar {{ background: {BG_SUBCARD}; border: none; border-radius: 3px; }}
+            QProgressBar {{
+                background: rgba(255,255,255,0.05);
+                border: none;
+                border-radius: 4px;
+                height: 6px;
+            }}
             QProgressBar::chunk {{
-                background: {ACCENT};
-                border-radius: 3px;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                            stop:0 {ACCENT}, stop:1 {ACCENT_2});
+                border-radius: 4px;
             }}
         """)
 
@@ -902,7 +1008,7 @@ class MainWindow(QMainWindow):
             else:
                 self.pwnd_badge.set_state("NOT PWNED", RED, RED_BG, "lock-closed")
         else:
-            self.pwnd_badge.set_state(" ", TEXT_MUTED, BG_SUBCARD)
+            self.pwnd_badge.set_state(" ", TEXT_MUTED, "rgba(0,0,0,0)")
         self.run_btn.setEnabled(can_run and not self._busy)
 
     def _on_detected(self, info):
@@ -987,7 +1093,7 @@ class MainWindow(QMainWindow):
         self.run_btn.setEnabled(False)
         self.progress.setValue(0)
         self.step_lbl.setText("Starting...")
-        self.step_count_lbl.setText(f"Étape 0 / {len(STEPS)}")
+        self.step_count_lbl.setText(f"Step 0 / {len(STEPS)}")
 
         self._worker = Obliter8Worker(device_info=self._device_info, parent=self)
         self._worker.step.connect(self._on_step)
@@ -999,10 +1105,10 @@ class MainWindow(QMainWindow):
         self.step_lbl.setText(text)
         self._step_index = min(self._step_index + 1, len(STEPS) - 1)
         self.progress.setValue(self._step_index + 1)
-        self.step_count_lbl.setText(f"Étape {self._step_index + 1} / {len(STEPS)}")
+        self.step_count_lbl.setText(f"Step {self._step_index + 1} / {len(STEPS)}")
 
     def _on_finished_ok(self):
-        self.step_lbl.setText("✅ Terminé")
+        self.step_lbl.setText("✅ Done")
         self.progress.setValue(len(STEPS))
         self._busy = False
         self._detector._paused = False
@@ -1012,13 +1118,16 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._detector._paused = False
         self.run_btn.setEnabled(True)
-        self.step_lbl.setText("❌ Échec")
+        self.step_lbl.setText("❌ Failed")
 
     def closeEvent(self, event):
         self._detector._stop = True
         event.accept()
 
-# ===== Entry point =====
+# ======================================================================
+# Entry point
+# ======================================================================
+
 def main():
     app = QApplication(sys.argv)
     win = MainWindow()
